@@ -1,0 +1,127 @@
+// Free AI demos the app can use, best first. They are run by other people, so any of them can
+// change or disappear: the app reads each one's own description of its inputs and moves on to the
+// next when one does not answer. To replace a dead one, edit this list.
+
+import { AppError } from '../errors.js';
+import { connect, download, findFile, run, upload } from './gradio.js';
+
+export const SPACES = {
+  dress: [
+    { id: 'linoyts/Qwen-Image-Edit-2511-Fast', host: 'https://linoyts-qwen-image-edit-2511-fast.hf.space', call: '/infer', many: true },
+    { id: 'LPX55/Qwen-Image-Edit-2511-Turbo-Lightning', host: 'https://lpx55-qwen-image-edit-2511-turbo-lightning.hf.space', call: '/infer', many: true },
+    { id: 'fashn-ai/fashn-vton-1.5', host: 'https://fashn-ai-fashn-vton-1-5.hf.space', many: false },
+  ],
+  move: [
+    { id: 'zerogpu-aoti/wan2-2-fp8da-aoti-faster', host: 'https://zerogpu-aoti-wan2-2-fp8da-aoti-faster.hf.space', call: '/generate_video' },
+    { id: 'multimodalart/wan-2-2-first-last-frame', host: 'https://multimodalart-wan-2-2-first-last-frame.hf.space', call: '/generate_video' },
+  ],
+};
+
+// Problems that another Space would not have.
+const TRY_NEXT = new Set(['service-down', 'service-changed', 'service', 'busy']);
+
+const isPicture = (p) => /image|gallery|imageeditor|multimodal/i.test(p.component) && !/mask|sketch/i.test(p.parameter_name);
+const name = (p) => `${p.parameter_name ?? ''} ${p.label ?? ''}`.toLowerCase();
+
+/** The function of a Space that takes pictures and gives back the wanted kind of file. */
+export function findEndpoint(space, preferred, kind) {
+  const entries = Object.entries(space.endpoints);
+  const works = ([, endpoint]) => endpoint.parameters.some(isPicture)
+    && endpoint.returns.some((r) => (kind === 'video' ? /video|file/i : /image|gallery|file/i).test(r.component));
+  const named = entries.find(([key]) => key === preferred);
+  if (named && works(named)) return named;
+  const best = entries.filter(works).sort((a, b) => b[1].parameters.length - a[1].parameters.length)[0];
+  if (!best) throw new AppError('service-changed', { detail: 'no matching function' });
+  return best;
+}
+
+/**
+ * Puts our wishes into a Space's own list of inputs, by name. Anything we don't know keeps the
+ * Space's default.
+ *
+ * @param {object[]} parameters from the Space's description
+ * @param {object} wish
+ * @param {object[]} wish.files uploaded pictures in order: model, products, room
+ * @param {Record<string, unknown>} wish.values keyed by the words below
+ */
+export function fillInputs(parameters, { files, values }) {
+  const pictures = parameters.filter(isPicture);
+  const single = pictures.filter((p) => !/gallery|multimodal/i.test(p.component));
+  const roles = new Map();
+  if (single.length > 1) {
+    const person = single.find((p) => /person|model|human|body|first|start|main/.test(name(p))) ?? single[0];
+    const product = single.find((p) => p !== person && /garm|cloth|product|item|last|end/.test(name(p)))
+      ?? single.find((p) => p !== person);
+    roles.set(person, files[0]).set(product, files[1] ?? files[0]);
+    single.filter((p) => !roles.has(p)).forEach((p, i) => roles.set(p, files[i + 2] ?? null));
+  } else if (single.length === 1) {
+    roles.set(single[0], files[0]);
+  }
+
+  return parameters.map((p) => {
+    if (roles.has(p)) return roles.get(p);
+    if (/gallery/i.test(p.component)) return files.map((image) => ({ image, caption: null }));
+    if (/multimodal/i.test(p.component)) return { text: values.prompt, files };
+    const key = name(p);
+    const known = (value, fallback) => (value === undefined || value === null ? fallback : value);
+    const initial = p.parameter_has_default ? p.parameter_default : p.example_input ?? null;
+    if (/negative/.test(key)) return known(values.negative, initial);
+    if (/prompt|instruction|description/.test(key) && /text/i.test(p.component)) return values.prompt;
+    if (/random/.test(key) && typeof initial === 'boolean') return true;
+    if (/\bseed\b/.test(key)) return Math.floor(Math.random() * 2 ** 31);
+    if (/duration|seconds/.test(key)) return withinRange(p, known(values.seconds, initial));
+    if (/\bheight\b/.test(key)) return known(values.height, initial);
+    if (/\bwidth\b/.test(key)) return known(values.width, initial);
+    if (/category|cloth_type|garment_type/.test(key)) return known(chooseFrom(p, values.category), initial);
+    if (/rewrite|enhance|refine_prompt/.test(key) && typeof initial === 'boolean') return false;
+    return initial;
+  });
+}
+
+function withinRange(parameter, value) {
+  const range = /between (-?[\d.]+) and (-?[\d.]+)/i.exec(parameter.type?.description ?? parameter.python_type?.description ?? '');
+  if (!range || typeof value !== 'number') return value;
+  return Math.min(Number(range[2]), Math.max(Number(range[1]), value));
+}
+
+function chooseFrom(parameter, wanted) {
+  const options = parameter.type?.enum;
+  if (!wanted) return undefined;
+  if (!options) return wanted;
+  return options.find((option) => String(option).toLowerCase() === wanted) ?? undefined;
+}
+
+/**
+ * Runs a job on the first Space that can do it.
+ *
+ * @param {'dress' | 'move'} stage
+ * @param {{pictures: Blob[], values: object, needsMany?: boolean}} job
+ * @param {{token?: string, signal?: AbortSignal, onStatus?: Function, skip?: string[]}} [options]
+ * @returns {Promise<{blob: Blob, space: string}>}
+ */
+export async function runOnFreeSpace(stage, { pictures, values, needsMany = false }, { token, signal, onStatus, skip = [] } = {}) {
+  const kind = stage === 'move' ? 'video' : 'image';
+  const candidates = SPACES[stage].filter((s) => (!needsMany || s.many !== false) && !skip.includes(s.id));
+  let problem = new AppError('service-down');
+  for (const candidate of candidates) {
+    try {
+      onStatus?.({ stage: 'connect' });
+      const space = await connect(candidate.host, { token, signal });
+      const [call, endpoint] = findEndpoint(space, candidate.call, kind);
+      onStatus?.({ stage: 'upload' });
+      const files = await upload(space, pictures, { signal });
+      const inputs = fillInputs(endpoint.parameters, { files, values });
+      const result = await run(space, call, inputs, { signal, onStatus });
+      const file = findFile(result, kind);
+      if (!file) throw new AppError('service-changed', { detail: `${candidate.id} returned no ${kind}` });
+      onStatus?.({ stage: 'download' });
+      return { blob: await download(space, file, { signal }), space: candidate.id };
+    } catch (error) {
+      console.warn(`${candidate.id}: ${error.message}`);
+      if (!TRY_NEXT.has(error.code)) throw error;
+      // A full queue is worth reporting over a later "not there".
+      if (problem.code !== 'busy' && problem.code !== 'service') problem = error;
+    }
+  }
+  throw problem;
+}
