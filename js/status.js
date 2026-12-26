@@ -2,6 +2,7 @@
 
 const DOING = {
   dress: 'AI กำลังวาดภาพ',
+  edit: 'AI กำลังแก้ภาพ',
   move: 'AI กำลังทำวิดีโอ',
   cut: 'กำลังบันทึกวิดีโอ',
 };
@@ -12,7 +13,7 @@ export function statusText(clip) {
   if (clip.state === 'waiting') return 'รอคิว';
   if (clip.state === 'review') return 'รอดูภาพ';
   if (clip.state === 'stopped') return (/quota/.test(clip.error?.code) ? 'โควตาหมด' : 'ยังไม่เสร็จ');
-  return { dress: 'ใส่ชุด', move: 'ทำให้ขยับ', cut: 'ตัดลูป' }[clip.step] ?? 'กำลังทำ';
+  return { dress: 'ใส่ชุด', edit: 'แก้ภาพ', move: 'ทำให้ขยับ', cut: 'ตัดลูป' }[clip.step] ?? 'กำลังทำ';
 }
 
 /** One line under the running step. */
@@ -24,6 +25,7 @@ export function stepText({ status, step }) {
     case 'queue': return status.ahead > 0 ? `รอคิว AI อีก ${status.ahead} คน` : 'ถึงคิวแล้ว';
     case 'gpu': return 'รอเครื่อง AI ว่าง';
     case 'download': return 'กำลังรับผล';
+    case 'face': return 'ยังเห็นหน้าอยู่ กำลังให้มือถือบังให้มิด';
     default: return `${DOING[step] ?? ''}${share}`;
   }
 }

@@ -40,6 +40,7 @@ export async function openVideo(blob, { maxSeconds = 10, maxSide = 1920 } = {}) 
   const held = new Map();
   const spare = [];
   let stream = null;
+  let touchUp = null;
 
   const nearest = (time) => {
     let lo = 0;
@@ -62,6 +63,7 @@ export async function openVideo(blob, { maxSeconds = 10, maxSide = 1920 } = {}) 
         canvas.height = height;
       }
       sample.draw(canvas.getContext('2d', { alpha: false }), 0, 0, width, height);
+      touchUp?.(canvas, index);
       held.set(index, canvas);
     }
     sample.close();
@@ -116,6 +118,15 @@ export async function openVideo(blob, { maxSeconds = 10, maxSide = 1920 } = {}) 
       }
       const a = held.get(first) ?? held.values().next().value;
       return { a, b: held.get(second) ?? a, mix: mix > 0.01 ? mix : 0, first };
+    },
+
+    /** From now on, `change(canvas, index)` is applied to every frame before it is handed out. */
+    async retouch(change) {
+      await stopStream();
+      spare.push(...held.values());
+      held.clear();
+      previous = -1;
+      touchUp = change;
     },
 
     async close() {

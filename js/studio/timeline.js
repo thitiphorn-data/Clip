@@ -10,24 +10,25 @@
  *
  * @param {number} count   number of source frames
  * @param {number} fps     source frames per second
- * @param {{out?: number, turn?: number, floor?: number}} [opts]
+ * @param {{out?: number, turn?: number, floor?: number, from?: number, to?: number, pace?: number}} [opts]
  *        out   = output frames per second, the source's own when left out
  *        turn  = seconds of source footage that get slowed down before the far end
  *        floor = slowest playback speed, right at the far end
+ *        from, to = first and last source frame to use; a take that starts in the middle of a
+ *                movement also gets a soft change of direction there
+ *        pace  = playback speed in between, 1 = as filmed
  * @returns {number[]} source positions, one per output frame
  */
-export function loopPositions(count, fps, { out = fps, turn = 0.4, floor = 0.22 } = {}) {
-  if (count < 2) return [0];
-  const last = count - 1;
+export function loopPositions(count, fps, { out = fps, turn = 0.4, floor = 0.22, from = 0, to = count - 1, pace = 1 } = {}) {
+  if (to - from < 1) return [from];
+  const last = to;
+  const ease = (seconds) => (turn > 0 && seconds < turn ? floor + (1 - floor) * Math.sqrt(seconds / turn) : 1);
   const forward = [];
-  let pos = 0;
+  let pos = from;
   while (pos < last) {
     forward.push(pos);
-    const secondsLeft = (last - pos) / fps;
-    const speed = turn > 0 && secondsLeft < turn
-      ? floor + (1 - floor) * Math.sqrt(secondsLeft / turn)
-      : 1;
-    pos += speed * (fps / out);
+    const speed = Math.min(ease((last - pos) / fps), from > 0 ? ease((pos - from) / fps) : 1);
+    pos += pace * speed * (fps / out);
   }
   forward.push(last);
   const back = forward.slice(1, -1).reverse();
@@ -78,6 +79,12 @@ const CALM = {
   close: [[0, 0]],
 };
 
+/** To one side and back to the other, changing every `step` of the loop, starting and ending in the middle. */
+function beat(step, size) {
+  const turns = Math.round(1 / step);
+  return [[0, 0], ...Array.from({ length: turns }, (_, i) => [(i + 0.5) * step, i % 2 ? -size : size])];
+}
+
 /** Movements the browser can make on its own from a still photo. Amounts are fractions of the picture height. */
 export const DEVICE_MOVES = {
   sway: { keys: CALM, amount: { lean: 0.017, hip: 0.0085, turn: 0.014, close: 0 } },
@@ -95,19 +102,45 @@ export const DEVICE_MOVES = {
     },
     amount: { lean: 0.012, hip: 0.0075, turn: 0.026, close: 0 },
   },
+  twist: {
+    keys: {
+      ...CALM,
+      turn: [[0, 0], [0.1, -1], [0.2, -0.85], [0.35, 1], [0.45, 0.85], [0.6, -1], [0.7, -0.85], [0.84, 0.9], [0.95, 0]],
+    },
+    amount: { lean: 0.009, hip: 0.007, turn: 0.024, close: 0 },
+  },
+  back: {
+    keys: {
+      ...CALM,
+      close: [[0, 1], [0.14, 0.95], [0.36, 0.03], [0.62, 0], [0.84, 0.95]],
+    },
+    amount: { lean: 0.011, hip: 0.006, turn: 0.012, close: 0.13 },
+  },
+  dance: {
+    keys: {
+      ...CALM,
+      lean: beat(0.1, -0.8),
+      hip: beat(0.1, 1),
+      turn: beat(0.2, 0.8),
+    },
+    amount: { lean: 0.016, hip: 0.015, turn: 0.016, close: 0 },
+  },
 };
 
-/** Body and hand-held-camera offsets for one output frame of the "moving photo" mode. */
-export function poseAt(move, phase, seconds) {
+/**
+ * Body and hand-held-camera offsets for one output frame of the "moving photo" mode.
+ * @param {number} [strength] 1 = as designed, less = calmer, more = livelier
+ */
+export function poseAt(move, phase, seconds, strength = 1) {
   const { keys, amount } = DEVICE_MOVES[move] ?? DEVICE_MOVES.sway;
   // Longer loops repeat the routine instead of stretching it into slow motion.
   const repeats = Math.max(1, Math.round(seconds / 10));
   const p = phase * repeats;
-  const near = track(keys.close, p);
+  const near = Math.min(1.3, strength) * track(keys.close, p); // any nearer and the head leaves the picture
   return {
-    lean: amount.lean * track(keys.lean, p),
-    hip: amount.hip * track(keys.hip, p),
-    turn: amount.turn * track(keys.turn, p),
+    lean: strength * amount.lean * track(keys.lean, p),
+    hip: strength * amount.hip * track(keys.hip, p),
+    turn: strength * amount.turn * track(keys.turn, p),
     close: amount.close * near,
     breath: 0.0016 * Math.sin(Math.PI * 2 * phase * Math.max(1, Math.round(seconds / 3.6))),
     camX: 0.0014 * tremor(phase, seconds, 1),

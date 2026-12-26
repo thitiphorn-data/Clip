@@ -1,8 +1,10 @@
-// The top half of the page: three photos, a movement and the button.
+// The top half of the page: three photos, how the model poses and moves, and the button.
 
 import { readAccount } from './ai/account.js';
-import { PARTS } from './ai/prompts.js';
-import { ENGINES, ENGINE_HINT, LENGTHS, MOVE_CHOICES, chips, group } from './choices.js';
+import { PART_CHOICES, findMove } from './ai/prompts.js';
+import {
+  ENGINES, ENGINE_HINT, LENGTHS, group, hairChoice, moveChoice, poseChoice, problemWith,
+} from './choices.js';
 import { explain } from './errors.js';
 import { addClip } from './jobs.js';
 import { isVideo, preparePhoto } from './photos.js';
@@ -15,10 +17,15 @@ const draft = {
   products: [],
   pose: null,
   consent: false,
+  part: null, // what the product is; asked again for every product
+  stance: 'keep',
+  stanceNote: '',
   move: 'hem',
   note: '',
+  strength: 'normal',
+  hair: 'keep',
+  hairNote: '',
   dressNote: '',
-  part: 'auto',
   engine: 'ai',
   rounds: 1,
   preview: false,
@@ -49,10 +56,34 @@ async function showTile(slot) {
   const badge = tile.querySelector('.badge');
   badge.hidden = files.length < 2;
   badge.textContent = `${files.length} รูป`;
+  if (slot === 'product') showPart();
   if (slot === 'pose') {
     $('#consent').hidden = !url || draft.consent;
     $('#consent input').checked = draft.consent;
+    showChoices(url);
   }
+}
+
+/** What the product is decides which of the old clothes have to go. */
+function showPart() {
+  const holder = $('#part');
+  holder.hidden = !draft.products.length;
+  holder.replaceChildren(group('สินค้าคืออะไร', PART_CHOICES, draft.part, (id) => {
+    draft.part = id;
+    settle(holder);
+    keep();
+  }, 'AI จะได้ถอดของเดิมออกให้ถูกชิ้น กางเกงเดิมจะได้ไม่ติดมาใต้ชุด'));
+}
+
+/** Pose, movement and hair. The photo of the model stands on the cards that leave things as they are. */
+function showChoices(photo = null) {
+  const holder = $('#choices');
+  const changed = () => {
+    holder.querySelectorAll('[data-missing]').forEach((group) => group.removeAttribute('data-missing'));
+    showQuota();
+    keep();
+  };
+  holder.replaceChildren(poseChoice(draft, changed, { photo }), moveChoice(draft, changed), hairChoice(draft, changed, { photo }));
 }
 
 async function attach(slot, picked) {
@@ -64,7 +95,7 @@ async function attach(slot, picked) {
   try {
     const ids = [];
     for (const file of files) ids.push(await saveFile(await preparePhoto(file, slot === 'product' ? 1280 : 1600)));
-    if (slot === 'product') draft.products = ids;
+    if (slot === 'product') Object.assign(draft, { products: ids, part: null });
     else draft[slot] = ids[0];
     if (slot === 'pose') draft.consent = false; // a new person needs a new yes
     await keep();
@@ -78,10 +109,7 @@ async function attach(slot, picked) {
 
 /** Lets a finished picture stand in for model and room, so only the product changes next time. */
 export async function reuseModel(stillId) {
-  draft.pose = stillId;
-  draft.room = null;
-  draft.products = [];
-  draft.consent = true;
+  Object.assign(draft, { pose: stillId, room: null, products: [], part: null, consent: true, stance: 'keep', hair: 'keep' });
   await keep();
   await Promise.all(Object.keys(NAMES).map(showTile));
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -106,19 +134,30 @@ function settle(target) {
 export async function create() {
   if (!draft.products.length) return point(tileOf('product'), 'แนบรูปสินค้าก่อน');
   if (!draft.pose) return point(tileOf('pose'), 'แนบรูปท่านางแบบก่อน');
+  if (!draft.part) return point($('#part'), 'เลือกก่อนว่าสินค้าคืออะไร');
   if (!draft.consent) return point($('#consent'), 'ติ๊กยืนยันเรื่องรูปนางแบบก่อน');
-  if (draft.move === 'custom' && !draft.note.trim()) return point($('#custom-move'), 'พิมพ์ท่าที่อยากได้ก่อน');
+  const problem = problemWith(draft);
+  if (problem) {
+    $('#more').open ||= problem.at === 'dress';
+    return point($(problem.at === 'dress' ? '#dress-note' : `[data-choice="${problem.at}"] .field`), problem.text);
+  }
   if (!await readAccount() && !await read('settings', 'guest')) {
     openSignIn({ then: { create: true }, onToken: create, onGuest: async () => { await write('settings', 'guest', true); create(); } });
     return undefined;
   }
-  const { room, pose, products, move, note, dressNote, part, engine, rounds, preview } = draft;
+  const { room, pose, products, consent, ...wish } = draft;
   const id = await addClip({
     inputs: { room, pose, products },
-    options: { move, note: move === 'custom' ? note.trim() : '', dressNote: dressNote.trim(), part, engine, rounds, preview },
+    options: {
+      ...wish,
+      note: wish.move === 'custom' ? wish.note.trim() : '',
+      stanceNote: wish.stance === 'custom' ? wish.stanceNote.trim() : '',
+      hairNote: wish.hair === 'custom' ? wish.hairNote.trim() : '',
+      dressNote: wish.dressNote.trim(),
+    },
   });
   navigator.storage?.persist?.().catch(() => {});
-  draft.products = [];
+  Object.assign(draft, { products: [], part: null });
   await keep();
   await showTile('product');
   openClip(id);
@@ -141,25 +180,32 @@ async function useOwn() {
     return;
   }
   const url = await fileUrl(still);
-  const wish = { move: draft.move === 'custom' ? 'hem' : draft.move, engine: draft.engine, sure: false };
+  const wish = { move: draft.move, note: draft.note, strength: draft.strength, engine: draft.engine };
+  let sure = false;
   openSheet('ทำคลิปจากภาพนี้', ({ close }) => {
-    const reminder = h('p', { class: 'hint', role: 'alert' });
+    const reminder = h('p', { class: 'foot-note', role: 'alert' });
     const consent = h('label', { class: 'consent' },
-      h('input', { type: 'checkbox', onchange: (event) => { wish.sure = event.target.checked; consent.removeAttribute('data-missing'); reminder.textContent = ''; } }),
+      h('input', { type: 'checkbox', onchange: (event) => { sure = event.target.checked; consent.removeAttribute('data-missing'); reminder.textContent = ''; } }),
       h('span', {}, 'ฉันมีสิทธิ์ใช้รูปนี้ และคนในรูปอายุ\u00a018\u00a0ปีขึ้นไป'));
     return [
       h('h2', {}, 'ทำคลิปจากภาพนี้'),
       h('div', { class: 'stage' }, h('img', { src: url, alt: 'ภาพที่เลือก' })),
-      group('ให้นางแบบทำอะไร', MOVE_CHOICES.slice(0, -1), wish.move, (id) => { wish.move = id; }),
+      moveChoice(wish, () => { reminder.textContent = ''; }),
       group('วิธีทำให้ขยับ', ENGINES, wish.engine, (id) => { wish.engine = id; }, ENGINE_HINT),
       consent,
-      reminder,
-      h('div', { class: 'stack' }, h('button', {
+      h('div', { class: 'sheet-foot' }, reminder, h('button', {
         class: 'button primary',
         type: 'button',
         onclick: async () => {
-          if (!wish.sure) { consent.setAttribute('data-missing', ''); reminder.textContent = 'ติ๊กยืนยันเรื่องรูปก่อน'; return; }
-          const id = await addClip({ files: { still }, options: { move: wish.move, engine: wish.engine } });
+          const problem = problemWith(wish);
+          if (problem) { reminder.textContent = problem.text; return; }
+          if (!sure) {
+            consent.setAttribute('data-missing', '');
+            consent.scrollIntoView({ block: 'center' });
+            reminder.textContent = 'ติ๊กยืนยันเรื่องรูปก่อน';
+            return;
+          }
+          const id = await addClip({ files: { still }, options: { ...wish, note: wish.move === 'custom' ? wish.note.trim() : '' } });
           close();
           openClip(id);
         },
@@ -178,6 +224,8 @@ export async function showQuota() {
 export async function startComposer({ onCreated }) {
   openClip = onCreated;
   Object.assign(draft, await read('settings', 'draft'));
+  if (!PART_CHOICES.some(({ id }) => id === draft.part)) draft.part = null; // drafts from before it was asked
+  if (draft.move !== 'custom') draft.move = findMove(draft.move).id;
 
   document.querySelectorAll('.tile').forEach((tile) => {
     const { slot } = tile.dataset;
@@ -203,30 +251,13 @@ export async function startComposer({ onCreated }) {
     keep();
   });
 
-  const custom = $('#custom-move');
-  const showCustom = () => { custom.hidden = draft.move !== 'custom'; };
-  $('#moves .chips').replaceWith(chips(MOVE_CHOICES, draft.move, (id) => {
-    draft.move = id;
-    showCustom();
-    if (id === 'custom') custom.querySelector('textarea').focus();
-    keep();
-  }));
-  custom.querySelector('textarea').value = draft.note;
-  custom.querySelector('textarea').addEventListener('input', (event) => {
-    draft.note = event.target.value;
-    settle(custom);
-    keep();
-  });
-  showCustom();
-
   const set = (key) => (value) => { draft[key] = value; keep(); };
   $('.more-body').append(
     group('วิธีทำให้ขยับ', ENGINES, draft.engine, set('engine'), ENGINE_HINT),
-    group('สินค้าเป็นอะไร', PARTS, draft.part, set('part')),
     group('ความยาวคลิป', LENGTHS, draft.rounds, set('rounds')),
-    h('label', { class: 'field' },
+    h('label', { class: 'field', id: 'dress-note' },
       h('span', {}, 'บอก AI เรื่องชุดเพิ่ม'),
-      h('textarea', { rows: 2, maxLength: 200, placeholder: 'เช่น ใส่ชายเสื้อไว้ในกางเกง ใส่คู่กับยีนส์ขาสั้น', value: draft.dressNote, oninput: (event) => set('dressNote')(event.target.value) })),
+      h('textarea', { rows: 2, maxLength: 200, placeholder: 'เช่น ใส่ชายเสื้อไว้ในกางเกง ใส่คู่กับยีนส์ขาสั้น', value: draft.dressNote, oninput: (event) => { set('dressNote')(event.target.value); settle($('#dress-note')); } })),
     h('label', { class: 'switch' },
       h('span', {}, 'ขอดูภาพก่อนทำวิดีโอ'),
       h('input', { type: 'checkbox', role: 'switch', checked: draft.preview, onchange: (event) => set('preview')(event.target.checked) })),

@@ -5,6 +5,8 @@
 // (only a thin strip next to the body is ever revealed), and the person is the photo bent along
 // a smooth curve and cut out along the edges seen in the photo, so lines on the wall stay whole.
 
+import { loadFinder } from './vision.js';
+
 const VERTEX = `
 attribute vec2 corner;
 varying vec2 uv;
@@ -54,31 +56,10 @@ const GRID_W = 144;
 const GRID_H = 256;
 const FINE = 2; // the cut-out is this much finer than the grid
 
-let segmenterPromise;
-
-/** Loads the on-device person finder once. About 14 MB the first time, then cached by the browser. */
-function loadSegmenter() {
-  segmenterPromise ??= (async () => {
-    const { FilesetResolver, ImageSegmenter } = await import('../../vendor/mediapipe/vision_bundle.mjs');
-    const root = new URL('../../vendor/mediapipe/', import.meta.url);
-    const files = await FilesetResolver.forVisionTasks(root.href.replace(/\/$/, ''));
-    return ImageSegmenter.createFromOptions(files, {
-      baseOptions: { modelAssetPath: new URL('selfie_segmenter.tflite', root).href, delegate: 'CPU' },
-      runningMode: 'IMAGE',
-      outputConfidenceMasks: true,
-      outputCategoryMask: false,
-    });
-  })().catch((error) => {
-    segmenterPromise = undefined;
-    throw error;
-  });
-  return segmenterPromise;
-}
-
 /** Person mask on a small grid, values 0..1, or null when nobody can be found. */
 export async function findPerson(image) {
   try {
-    const segmenter = await loadSegmenter();
+    const segmenter = await loadFinder('selfie_segmenter.tflite');
     const small = document.createElement('canvas');
     small.width = GRID_W * 2;
     small.height = GRID_H * 2;
