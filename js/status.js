@@ -11,7 +11,7 @@ export function statusText(clip) {
   if (clip.state === 'done') return `${Math.round(clip.seconds)} วิ`;
   if (clip.state === 'waiting') return 'รอคิว';
   if (clip.state === 'review') return 'รอดูภาพ';
-  if (clip.state === 'stopped') return clip.error?.code === 'quota' ? 'โควตาหมด' : 'ยังไม่เสร็จ';
+  if (clip.state === 'stopped') return (/quota/.test(clip.error?.code) ? 'โควตาหมด' : 'ยังไม่เสร็จ');
   return { dress: 'ใส่ชุด', move: 'ทำให้ขยับ', cut: 'ตัดลูป' }[clip.step] ?? 'กำลังทำ';
 }
 

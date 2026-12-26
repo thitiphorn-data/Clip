@@ -1,0 +1,10 @@
+{
+  "client_id": "https://thitiphorn-data.github.io/Clip/oauth/client.json",
+  "client_name": "คลิปหน้ากระจก",
+  "client_uri": "https://thitiphorn-data.github.io/Clip/",
+  "logo_uri": "https://thitiphorn-data.github.io/Clip/icons/icon-512.png",
+  "redirect_uris": ["https://thitiphorn-data.github.io/Clip/"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

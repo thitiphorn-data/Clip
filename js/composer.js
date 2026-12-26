@@ -1,10 +1,12 @@
 // The top half of the page: three photos, a movement and the button.
 
+import { readAccount } from './ai/account.js';
 import { PARTS } from './ai/prompts.js';
 import { ENGINES, ENGINE_HINT, LENGTHS, MOVE_CHOICES, chips, group } from './choices.js';
 import { explain } from './errors.js';
 import { addClip } from './jobs.js';
 import { isVideo, preparePhoto } from './photos.js';
+import { openSignIn } from './sign-in-sheet.js';
 import { fileUrl, read, saveFile, write } from './store.js';
 import { h, icon, openSheet, pickFiles, toast, when } from './ui.js';
 
@@ -100,11 +102,16 @@ function settle(target) {
   showQuota();
 }
 
-async function create() {
+/** Makes a clip from the draft. Also called when the person returns from signing in. */
+export async function create() {
   if (!draft.products.length) return point(tileOf('product'), 'แนบรูปสินค้าก่อน');
   if (!draft.pose) return point(tileOf('pose'), 'แนบรูปท่านางแบบก่อน');
   if (!draft.consent) return point($('#consent'), 'ติ๊กยืนยันเรื่องรูปนางแบบก่อน');
   if (draft.move === 'custom' && !draft.note.trim()) return point($('#custom-move'), 'พิมพ์ท่าที่อยากได้ก่อน');
+  if (!await readAccount() && !await read('settings', 'guest')) {
+    openSignIn({ then: { create: true }, onToken: create, onGuest: async () => { await write('settings', 'guest', true); create(); } });
+    return undefined;
+  }
   const { room, pose, products, move, note, dressNote, part, engine, rounds, preview } = draft;
   const id = await addClip({
     inputs: { room, pose, products },
@@ -115,6 +122,7 @@ async function create() {
   await keep();
   await showTile('product');
   openClip(id);
+  return id;
 }
 
 /** For pictures and videos made elsewhere: skip the AI dressing step. */

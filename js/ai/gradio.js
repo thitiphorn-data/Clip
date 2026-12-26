@@ -19,7 +19,7 @@ async function request(url, { token, signal, headers, ...init } = {}) {
     throw new AppError(navigator.onLine === false ? 'offline' : 'service-down', { cause });
   }
   if (response.ok) return response;
-  if (token && (response.status === 401 || response.status === 403)) throw new AppError('bad-token');
+  if (token && response.status === 401) throw new AppError('signed-out', { detail: 'HTTP 401' });
   if (response.status === 429) throw new AppError('busy', { detail: 'HTTP 429' });
   throw new AppError('service-down', { detail: `HTTP ${response.status}` });
 }

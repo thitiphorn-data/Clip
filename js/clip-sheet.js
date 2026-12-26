@@ -6,7 +6,7 @@ import { reuseModel } from './composer.js';
 import { explain } from './errors.js';
 import { addClip, continueClip, deleteClip, getClip, isBusy, stopClip, watchClips } from './jobs.js';
 import { preparePhoto } from './photos.js';
-import { openToken } from './settings-sheet.js';
+import { openSignIn, openToken } from './sign-in-sheet.js';
 import { stepText } from './status.js';
 import { fileUrl, loadFile, saveFile } from './store.js';
 import { confirmSheet, h, icon, openSheet, pickFiles, shareFiles, toast, when } from './ui.js';
@@ -39,6 +39,16 @@ function picture(fileId, alt, props = {}) {
 }
 
 const button = (label, onclick, look = '', name = null) => h('button', { class: `button ${look}`.trim(), type: 'button', onclick }, name && icon(name), label);
+
+/** Goes on with a clip after the person came back from signing in. */
+export function resumeClip(id, { redo = false } = {}) {
+  if (!getClip(id)) return;
+  if (redo) moveAgain(id);
+  else continueClip(id);
+  openClip(id);
+}
+
+const moveAgain = (id) => continueClip(id, { notice: null, files: { video: null }, options: { engine: 'ai' } });
 
 /* being made */
 
@@ -94,20 +104,22 @@ function reviewView(clip) {
 function stoppedView(clip, close) {
   const error = clip.error ?? explain(null);
   const dressing = !clip.files.still && !clip.files.video;
-  const quota = error.code === 'quota';
-  // Trying again right away is no use without more quota, so that button comes second.
-  const offersToken = error.code === 'bad-token' || (quota && !error.signedIn);
-  const needsPicture = dressing && ['quota', 'busy', 'service', 'service-down', 'service-changed', 'refused'].includes(error.code);
+  const signedOut = error.code === 'signed-out';
+  const asksLogin = signedOut || error.code === 'guest-quota';
+  const needsPicture = dressing && ['quota', 'guest-quota', 'busy', 'service', 'service-down', 'service-changed', 'refused'].includes(error.code);
+  const goOn = () => continueClip(clip.id);
   return [
     h('h2', {}, error.title),
-    h('p', { class: 'soft' }, quota && error.retryAt > Date.now() ? `ใช้ได้อีกครั้ง${when(error.retryAt)} หรือเลือกทางอื่นข้างล่าง` : error.hint),
+    h('p', { class: 'soft' }, error.code === 'quota' && error.retryAt > Date.now() ? `ใช้ได้อีกครั้ง${when(error.retryAt)} หรือเลือกทางอื่นข้างล่าง` : error.hint),
     clip.files.still && picture(clip.files.still, 'ภาพนางแบบใส่สินค้าแล้ว'),
-    h('div', { class: 'stack' }, offersToken
+    h('div', { class: 'stack' }, asksLogin
       ? [
-        button(quota ? 'เพิ่มโควตาฟรี' : 'เปลี่ยนโทเคน', () => openToken(() => continueClip(clip.id)), 'primary', 'key'),
-        button('ทำต่อ', () => continueClip(clip.id), '', 'redo'),
+        // Trying again right away is no use without a login, so that comes second.
+        button(signedOut ? 'เข้าสู่ระบบอีกครั้ง' : 'เข้าสู่ระบบฟรีแล้วทำต่อ', () => openSignIn({ then: { clip: clip.id }, onToken: goOn }), 'primary', 'key'),
+        // Coming back here right after signing in means the login did not count: offer the other way.
+        signedOut ? button('วางโทเคนแทน', () => openToken(goOn)) : button('ลองอีกครั้ง', goOn, '', 'redo'),
       ]
-      : button('ทำต่อ', () => continueClip(clip.id), 'primary', 'redo')),
+      : button('ทำต่อ', goOn, 'primary', 'redo')),
     needsPicture && h('section', { class: 'section' },
       h('h3', {}, 'ไม่อยากรอ? ให้แอป Gemini หรือ ChatGPT ทำภาพให้ฟรี'),
       h('ol', { class: 'howto' },
@@ -151,6 +163,7 @@ async function bringPicture(id) {
 
 function doneView(clip, close) {
   const { files, notice } = clip;
+  const asksLogin = ['guest-quota', 'signed-out'].includes(notice?.code);
   const video = h('video', {
     autoplay: true, loop: true, playsInline: true, muted: !clip.inputs.music, controls: Boolean(clip.inputs.music), preload: 'auto', 'aria-label': 'คลิปที่ทำเสร็จแล้ว',
   });
@@ -179,8 +192,10 @@ function doneView(clip, close) {
       h('button', {
         class: 'text-button',
         type: 'button',
-        onclick: () => continueClip(clip.id, { notice: null, files: { video: null }, options: { engine: 'ai' } }),
-      }, 'ลองให้ AI ขยับอีกครั้ง'))),
+        onclick: () => (asksLogin
+          ? openSignIn({ then: { clip: clip.id, redo: true }, onToken: () => moveAgain(clip.id) })
+          : moveAgain(clip.id)),
+      }, asksLogin ? 'เข้าสู่ระบบฟรีแล้วให้ AI ขยับ' : 'ลองให้ AI ขยับอีกครั้ง'))),
     h('div', { class: 'actions' },
       files.still && button('ใช้นางแบบนี้กับสินค้าต่อไป', () => { close(); reuseModel(files.still); }, 'wide', 'shirt'),
       files.still && button('เปลี่ยนท่า', () => openRemake(clip, close), '', 'redo'),

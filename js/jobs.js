@@ -1,11 +1,12 @@
 // The steps from photos to a finished clip. The result of every step is kept, so a clip that stops
 // halfway continues from there instead of using up the free AI quota again.
 
+import { currentToken, readAccount } from './ai/account.js';
 import { MOTION_AVOID, dressPrompt, findMove, findPart, motionPrompt } from './ai/prompts.js';
 import { runOnFreeSpace } from './ai/spaces.js';
 import { AppError, explain } from './errors.js';
 import { preparePhoto } from './photos.js';
-import { dropUnused, erase, loadFile, newId, read, readAll, saveFile, write } from './store.js';
+import { dropUnused, erase, loadFile, newId, readAll, saveFile, write } from './store.js';
 import { renderClip } from './studio/render.js';
 
 const clips = new Map();
@@ -126,9 +127,8 @@ async function next() {
     await work(clip, signal);
   } catch (error) {
     if (error.code !== 'stopped') console.warn(error);
-    if (error.code === 'quota') await rememberQuota(error);
-    const signedIn = Boolean(await read('settings', 'token'));
-    if (clips.has(id)) await update(clip, { state: 'stopped', error: { ...explain(error), signedIn } });
+    await rememberQuota(error);
+    if (clips.has(id)) await update(clip, { state: 'stopped', error: explain(error) });
   } finally {
     current = null;
     awake.end();
@@ -144,10 +144,10 @@ async function work(clip, signal) {
     clip.status = status;
     tell(clip.id, 'progress');
   };
-  const ai = async (stage, job) => {
-    const token = await read('settings', 'token');
-    return steady(() => runOnFreeSpace(stage, job, { token, signal, onStatus: report }), signal);
-  };
+  const ai = (stage, job) => steady(
+    async () => runOnFreeSpace(stage, job, { token: await currentToken(), signal, onStatus: report }),
+    signal,
+  );
 
   if (!files.still && !files.video) {
     const pictures = await Promise.all([inputs.pose, ...inputs.products, inputs.room].filter(Boolean).map(loadFile));
@@ -175,14 +175,14 @@ async function work(clip, signal) {
     try {
       const { blob, space } = await ai('move', {
         pictures: [await loadFile(files.still)],
-        values: { prompt: motionPrompt(options), negative: MOTION_AVOID, seconds: 5 },
+        values: { prompt: motionPrompt(options), negative: MOTION_AVOID, seconds: 5, steps: 4, fps: 32, width: 576, height: 1024 },
       });
       files.video = await saveFile(blob);
       await update(clip, { motion: 'ai', movedBy: space });
     } catch (error) {
       // The clip still gets made: the phone moves the picture instead.
-      if (error.code === 'stopped' || error.code === 'bad-token') throw error;
-      if (error.code === 'quota') await rememberQuota(error);
+      if (error.code === 'stopped') throw error;
+      await rememberQuota(error);
       await update(clip, { notice: explain(error) });
     }
   }
@@ -215,7 +215,8 @@ async function steady(task, signal) {
   try {
     return await task();
   } catch (error) {
-    const interrupted = error.code === 'connection' || (wasHidden && error.code !== 'stopped' && error.code !== 'quota');
+    const final = ['stopped', 'quota', 'guest-quota', 'signed-out'].includes(error.code);
+    const interrupted = error.code === 'connection' || (wasHidden && !final);
     if (!interrupted || signal.aborted) throw error;
     await visible(signal);
     return task();
@@ -237,7 +238,9 @@ function visible(signal) {
   });
 }
 
-const rememberQuota = (error) => write('settings', 'quota', { until: error.retryAt, at: Date.now() });
+async function rememberQuota({ code, retryAt }) {
+  if (code === 'quota' && retryAt && await readAccount()) await write('settings', 'quota', { until: retryAt });
+}
 
 function keepAwake() {
   let lock = null;
