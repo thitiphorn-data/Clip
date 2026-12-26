@@ -3,7 +3,7 @@
 //
 // The person and the room are two layers. The room is the photo with the person painted out
 // (only a thin strip next to the body is ever revealed), and the person is the photo bent along
-// a smooth curve and cut out with a soft, slightly generous edge.
+// a smooth curve and cut out along the edges seen in the photo, so lines on the wall stay whole.
 
 const VERTEX = `
 attribute vec2 corner;
@@ -52,6 +52,7 @@ void main() {
 
 const GRID_W = 144;
 const GRID_H = 256;
+const FINE = 2; // the cut-out is this much finer than the grid
 
 let segmenterPromise;
 
@@ -86,7 +87,7 @@ export async function findPerson(image) {
     const mask = result.confidenceMasks[result.confidenceMasks.length - 1];
     // Drop the unsure parts, usually furniture right behind the person.
     const grid = resample(mask.getAsFloat32Array(), mask.width, mask.height, GRID_W, GRID_H)
-      .map((v) => ramp(0.25, 0.65, v));
+      .map((v) => ramp(0.5, 0.85, v));
     result.close?.();
     const covered = grid.reduce((n, v) => n + (v > 0.5 ? 1 : 0), 0) / grid.length;
     return covered > 0.04 && covered < 0.92 ? grid : null;
@@ -149,13 +150,126 @@ const ramp = (lo, hi, v) => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * Moves the edge of a rough mask onto the edges seen in the photo: around every point, the mask is
+ * redrawn as the mix of colours that explains it best. (Guided filter, He et al., 2010.)
+ * @param {Float32Array} rough mask, 0..1
+ * @param {Uint8ClampedArray} rgba photo of the same size
+ */
+export function followEdges(rough, rgba, w, h, radius = 9, calm = 4e-4) {
+  const n = w * h;
+  const plane = (value) => Float32Array.from({ length: n }, (_, i) => value(i));
+  const near = (value) => blur(plane(value), w, h, radius);
+  const [r, g, b] = [0, 1, 2].map((c) => plane((i) => rgba[i * 4 + c] / 255));
+  const [mr, mg, mb, mp] = [r, g, b, rough].map((p) => blur(p, w, h, radius));
+  const [rp, gp, bp] = [r, g, b].map((p) => near((i) => p[i] * rough[i]));
+  const [rr, rg, rb, gg, gb, bb] = [[r, r], [r, g], [r, b], [g, g], [g, b], [b, b]].map(([p, q]) => near((i) => p[i] * q[i]));
+  const [ar, ag, ab, rest] = [0, 1, 2, 3].map(() => new Float32Array(n));
+  for (let i = 0; i < n; i++) {
+    // How colours vary together here, and how the mask varies with each of them.
+    const s0 = rr[i] - mr[i] * mr[i] + calm;
+    const s1 = rg[i] - mr[i] * mg[i];
+    const s2 = rb[i] - mr[i] * mb[i];
+    const s3 = gg[i] - mg[i] * mg[i] + calm;
+    const s4 = gb[i] - mg[i] * mb[i];
+    const s5 = bb[i] - mb[i] * mb[i] + calm;
+    const c0 = rp[i] - mr[i] * mp[i];
+    const c1 = gp[i] - mg[i] * mp[i];
+    const c2 = bp[i] - mb[i] * mp[i];
+    const i0 = s3 * s5 - s4 * s4;
+    const i1 = s2 * s4 - s1 * s5;
+    const i2 = s1 * s4 - s2 * s3;
+    const i3 = s0 * s5 - s2 * s2;
+    const i4 = s1 * s2 - s0 * s4;
+    const i5 = s0 * s3 - s1 * s1;
+    const size = s0 * i0 + s1 * i1 + s2 * i2;
+    ar[i] = (i0 * c0 + i1 * c1 + i2 * c2) / size;
+    ag[i] = (i1 * c0 + i3 * c1 + i4 * c2) / size;
+    ab[i] = (i2 * c0 + i4 * c1 + i5 * c2) / size;
+    rest[i] = mp[i] - ar[i] * mr[i] - ag[i] * mg[i] - ab[i] * mb[i];
+  }
+  const [kr, kg, kb, k] = [ar, ag, ab, rest].map((p) => blur(p, w, h, radius));
+  return plane((i) => ramp(0.2, 0.8, kr[i] * r[i] + kg[i] * g[i] + kb[i] * b[i] + k[i]));
+}
+
+/** Highest (or, upside down, lowest) value within one step of each point. */
+function widen(src, w, h, sign) {
+  const row = new Float32Array(src.length);
+  const out = new Float32Array(src.length);
+  const top = (a, b, c) => sign * Math.max(sign * a, sign * b, sign * c);
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) row[i] = top(src[x ? i - 1 : i], src[i], src[x < w - 1 ? i + 1 : i]);
+  }
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) out[i] = top(row[y ? i - w : i], row[i], row[y < h - 1 ? i + w : i]);
+  }
+  return out;
+}
+
+/**
+ * Loose hair next to the body that the outline missed. Left on the wall, it would stay behind when
+ * the person moves. Thin lines that run on into the room, such as cupboard joints, are not hair.
+ */
+export function looseHair(rgba, outline, w, h, reach = 16) {
+  const n = w * h;
+  const light = Float32Array.from({ length: n }, (_, i) => (0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]) / 255);
+  const noDark = widen(widen(light, w, h, 1), w, h, -1);
+  const noBright = widen(widen(light, w, h, -1), w, h, 1);
+  const beside = blur(outline, w, h, reach);
+  const thin = Float32Array.from({ length: n }, (_, i) => (
+    outline[i] < 0.3 && Math.max(noDark[i] - light[i], light[i] - noBright[i]) > 0.022 ? 1 : 0));
+  const crowd = blur(thin, w, h, 5); // shelves full of small things are left alone
+  const seen = new Uint8Array(n);
+  const hair = new Float32Array(n);
+  for (let start = 0; start < n; start++) {
+    if (!thin[start] || seen[start] || beside[start] < 0.01) continue;
+    const line = [start];
+    seen[start] = 1;
+    let leaves = false;
+    let crowded = 0;
+    for (let k = 0; k < line.length; k++) {
+      const i = line[k];
+      const x = i % w;
+      if (beside[i] < 0.01) leaves = true;
+      crowded += crowd[i];
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const j = i + dy * w + dx;
+          if (j < 0 || j >= n || x + dx < 0 || x + dx >= w || seen[j] || !thin[j]) continue;
+          seen[j] = 1;
+          line.push(j);
+        }
+      }
+    }
+    if (!leaves && crowded / line.length < 0.3) for (const i of line) hair[i] = 1;
+  }
+  return widen(hair, w, h, 1);
+}
+
+/** The person's outline on a finer grid, and the loose hair around it. */
+function cutOut(photo, grid) {
+  const w = GRID_W * FINE;
+  const h = GRID_H * FINE;
+  const small = document.createElement('canvas');
+  small.width = w;
+  small.height = h;
+  const context = small.getContext('2d', { willReadFrequently: true });
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(photo, 0, 0, w, h);
+  const { data } = context.getImageData(0, 0, w, h);
+  const outline = followEdges(resample(grid, GRID_W, GRID_H, w, h), data, w, h);
+  return { outline, hair: looseHair(data, outline, w, h) };
+}
+
 /** Cut-out and depth maps for the shader, plus where the head, the body axis and the feet are. */
-export function measureBody(grid, w = GRID_W, h = GRID_H) {
-  const near = blur(grid, w, h, 3);
-  const inner = blur(grid, w, h, h * 0.045);
-  const pixels = new Uint8Array(w * h * 4);
-  for (let i = 0; i < grid.length; i++) {
-    pixels[i * 4] = Math.round(255 * ramp(0.02, 0.18, near[i]));
+export function measureBody(grid, outline, w = GRID_W, h = GRID_H) {
+  const fineW = w * FINE;
+  const fineH = h * FINE;
+  const near = blur(outline, fineW, fineH, 1.7);
+  const inner = resample(blur(grid, w, h, h * 0.045), w, h, fineW, fineH);
+  const pixels = new Uint8Array(fineW * fineH * 4);
+  for (let i = 0; i < near.length; i++) {
+    pixels[i * 4] = Math.round(255 * ramp(0.2, 0.6, near[i]));
     pixels[i * 4 + 1] = Math.round(255 * ramp(0.25, 1.05, inner[i]));
     pixels[i * 4 + 3] = 255;
   }
@@ -184,8 +298,8 @@ export function measureBody(grid, w = GRID_W, h = GRID_H) {
   const footY = foot / h;
   return {
     pixels,
-    width: w,
-    height: h,
+    width: fineW,
+    height: fineH,
     headY: head < 0 ? 0.2 : head / h,
     // Legs that leave the frame keep going below it.
     baseY: footY > 0.96 ? 1.12 : footY,
@@ -196,22 +310,22 @@ export function measureBody(grid, w = GRID_W, h = GRID_H) {
 }
 
 /** The photo with the person painted out, using the colours right next to them. */
-function emptyRoom(photo, width, height, grid) {
-  const w = GRID_W;
-  const h = GRID_H;
+function emptyRoom(photo, width, height, { outline, hair }) {
+  const w = GRID_W * FINE;
+  const h = GRID_H * FINE;
   const small = document.createElement('canvas');
   small.width = w;
   small.height = h;
   const ctx = small.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(photo, 0, 0, w, h);
   const image = ctx.getImageData(0, 0, w, h);
-  const known = Float32Array.from(blur(grid, w, h, 3), (v) => 1 - ramp(0.03, 0.14, v));
+  const known = Float32Array.from(blur(outline, w, h, 3), (v, i) => (1 - ramp(0.03, 0.2, v)) * (1 - hair[i]));
   const colours = [0, 1, 2].map((c) => Float32Array.from(known, (k, i) => k * image.data[i * 4 + c]));
   const filled = colours.map((plane) => Float32Array.from(plane));
   const done = Float32Array.from(known);
 
   // Reach further and further out until every hidden point has borrowed a colour.
-  for (const radius of [3, 6, 12, 24, 48, 96]) {
+  for (const radius of [3, 6, 12, 24, 48, 96, 192]) {
     const amount = blur(known, w, h, radius);
     const nearby = colours.map((plane) => blur(plane, w, h, radius));
     for (let i = 0; i < done.length; i++) {
@@ -251,7 +365,8 @@ export async function createPuppet(photo) {
   if (!gl) return null;
 
   const grid = await findPerson(photo);
-  const body = measureBody(grid ?? new Float32Array(GRID_W * GRID_H));
+  const cut = grid ? cutOut(photo, grid) : { outline: new Float32Array(GRID_W * GRID_H * FINE * FINE) };
+  const body = measureBody(grid ?? new Float32Array(GRID_W * GRID_H), cut.outline);
 
   const program = gl.createProgram();
   for (const [type, code] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]]) {
@@ -282,7 +397,7 @@ export async function createPuppet(photo) {
   };
   const picture = (source) => () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
   texture(0, picture(photo));
-  texture(1, picture(grid ? emptyRoom(photo, width, height, grid) : photo));
+  texture(1, picture(grid ? emptyRoom(photo, width, height, cut) : photo));
   texture(2, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, body.width, body.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, body.pixels));
 
   const at = (name) => gl.getUniformLocation(program, name);
