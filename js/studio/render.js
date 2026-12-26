@@ -7,6 +7,7 @@ import { AppError } from '../errors.js';
 import { coverCrop, createEnlarger } from './enlarge.js';
 import { openVideo } from './frames.js';
 import { createPuppet } from './puppet.js';
+import { findMotion } from './smooth.js';
 import { fitMusic } from './sound.js';
 import { loopPositions, oncePositions, poseAt } from './timeline.js';
 
@@ -58,17 +59,22 @@ async function photoPainter({ image, move, rounds }, { width, height }) {
 
 async function videoPainter({ video, loop, rounds, maxSeconds }, { width, height }) {
   const reader = await openVideo(video, { maxSeconds });
-  const once = loop ? loopPositions(reader.count, reader.fps) : oncePositions(reader.count);
   const enlarger = createEnlarger(reader.width, reader.height, width, height);
+  const out = reader.fps < 24.5 && enlarger?.follows ? 30 : reader.fps;
+  const once = (loop ? loopPositions : oncePositions)(reader.count, reader.fps, { out });
+  let motion;
   return {
-    fps: reader.fps,
+    fps: out,
     total: once.length * rounds,
     found: true,
+    async prepare(options) {
+      if (enlarger?.follows) motion = await findMotion(reader, once, options);
+    },
     async paint(context, index) {
       const frame = await reader.at(once[index % once.length]);
       if (!frame.a) return;
       if (enlarger) {
-        enlarger.draw(frame);
+        enlarger.draw(frame, motion?.ways.get(frame.first), motion);
         context.drawImage(enlarger.canvas, 0, 0);
         return;
       }
@@ -135,6 +141,14 @@ export async function renderClip(job, { onProgress, signal } = {}) {
     await output.start();
     if (sound) await sound.add(music);
 
+    let before = 0; // share of the work that is done before the first frame is drawn
+    await painter.prepare?.({
+      signal,
+      onProgress(done, all) {
+        before = (3 * done) / (3 * all + painter.total); // one of these takes as long as three frames
+        onProgress?.(before);
+      },
+    });
     let poster;
     for (let i = 0; i < painter.total; i++) {
       stopIfAsked();
@@ -142,7 +156,7 @@ export async function renderClip(job, { onProgress, signal } = {}) {
       if (i === 0) poster = await makePoster(stage);
       await picture.add(i / painter.fps, 1 / painter.fps);
       if (i % 3 === 0) {
-        onProgress?.(i / painter.total);
+        onProgress?.(before + (1 - before) * (i / painter.total));
         await pause(); // lets the page repaint and react to taps
       }
     }

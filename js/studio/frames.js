@@ -97,7 +97,7 @@ export async function openVideo(blob, { maxSeconds = 10, maxSide = 1920 } = {}) 
     width,
     height,
 
-    /** The two frames around a fractional position, and how much of the second one to show. */
+    /** The two frames around a fractional position, how much of the second one to show, and the first one's number. */
     async at(position) {
       const first = Math.min(times.length - 1, Math.floor(position + 1e-6));
       const second = Math.min(times.length - 1, first + 1);
@@ -115,7 +115,7 @@ export async function openVideo(blob, { maxSeconds = 10, maxSide = 1920 } = {}) 
         }
       }
       const a = held.get(first) ?? held.values().next().value;
-      return { a, b: held.get(second) ?? a, mix: mix > 0.01 ? mix : 0 };
+      return { a, b: held.get(second) ?? a, mix: mix > 0.01 ? mix : 0, first };
     },
 
     async close() {

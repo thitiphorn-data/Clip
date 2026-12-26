@@ -53,6 +53,6 @@ npm test    # Node 20 or newer
 - `js/ai/account.js` signs people in to Hugging Face (OAuth with PKCE, nothing to register, no secret). Hugging Face reads who is asking from `oauth/client.json`, so **the site's address is written in that file**. After moving the site, change the address there; until then the site offers to paste a token instead.
 - `js/ai/prompts.js` holds what the AI is asked to do, and the movements on offer.
 - `js/jobs.js` runs a clip through its steps and keeps every finished part, so a stopped clip continues where it was.
-- `js/studio/` is the on-device editor: forward-and-back loop, still-photo movement, enlarging, music, MP4 export.
+- `js/studio/` is the on-device editor: forward-and-back loop, still-photo movement, enlarging, music, MP4 export. Free video models make about 16 pictures a second; `flow.js` follows the movement between two of them so the clip plays at 30 without ghosts (needs WebGL 2, otherwise the original rate is kept).
 
 Bundled third-party work, each with its licence next to it: [Mediabunny](https://mediabunny.dev) and its AAC encoder (MPL-2.0), [MediaPipe](https://ai.google.dev/edge/mediapipe) and its selfie segmenter (Apache-2.0), [Anuphan](https://github.com/cadsondemak/Anuphan) font (OFL-1.1).

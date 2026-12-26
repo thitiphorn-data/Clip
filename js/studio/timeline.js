@@ -10,12 +10,13 @@
  *
  * @param {number} count   number of source frames
  * @param {number} fps     source frames per second
- * @param {{turn?: number, floor?: number}} [opts]
+ * @param {{out?: number, turn?: number, floor?: number}} [opts]
+ *        out   = output frames per second, the source's own when left out
  *        turn  = seconds of source footage that get slowed down before the far end
  *        floor = slowest playback speed, right at the far end
  * @returns {number[]} source positions, one per output frame
  */
-export function loopPositions(count, fps, { turn = 0.4, floor = 0.22 } = {}) {
+export function loopPositions(count, fps, { out = fps, turn = 0.4, floor = 0.22 } = {}) {
   if (count < 2) return [0];
   const last = count - 1;
   const forward = [];
@@ -26,16 +27,17 @@ export function loopPositions(count, fps, { turn = 0.4, floor = 0.22 } = {}) {
     const speed = turn > 0 && secondsLeft < turn
       ? floor + (1 - floor) * Math.sqrt(secondsLeft / turn)
       : 1;
-    pos += speed;
+    pos += speed * (fps / out);
   }
   forward.push(last);
   const back = forward.slice(1, -1).reverse();
   return forward.concat(back);
 }
 
-/** Straight playback, one output frame per source frame. */
-export function oncePositions(count) {
-  return Array.from({ length: Math.max(1, count) }, (_, i) => i);
+/** Straight playback. */
+export function oncePositions(count, fps = 1, { out = fps } = {}) {
+  const last = Math.max(0, count - 1);
+  return Array.from({ length: Math.floor((last * out) / fps + 1e-6) + 1 }, (_, i) => Math.min(last, (i * fps) / out));
 }
 
 /** Smooth start and stop, the way a person moves a limb. */
