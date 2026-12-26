@@ -70,7 +70,7 @@ async function openRemove(still, onWish) {
     });
     return [
       h('h2', {}, EDITS.remove.label),
-      h('p', { class: 'soft' }, 'ใช้นิ้วระบายทับของที่จะลบ ไม่ต้องเป๊ะ แค่ให้ทับทั้งชิ้น'),
+      h('p', { class: 'soft' }, 'ใช้นิ้วระบายทับของที่จะลบ ไม่ต้องเป๊ะ เว็บเก็บขอบให้เอง'),
       h('div', { class: 'easel' }, marker.view),
       h('div', { class: 'tools', role: 'group', 'aria-label': 'ขนาดหัวแปรง' }, icon('brush'), chips(BRUSHES, BRUSHES[1].id, (size) => { marker.size = size; }), undo),
       toggles('หรือเลือกจากรายการ', REMOVALS, things, () => bottom.clear()),

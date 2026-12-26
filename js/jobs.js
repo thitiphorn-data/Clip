@@ -3,13 +3,14 @@
 
 import { currentToken, readAccount } from './ai/account.js';
 import {
-  MOTION_AVOID, REMOVALS, dressPrompt, editPrompt, findMove, findPart, findStrength, motionPrompt, wantsMore,
+  MOTION_AVOID, REMOVALS, dressPrompt, editPrompt, findHair, findMove, findPart, findStrength, motionPrompt, wantsMore,
 } from './ai/prompts.js';
 import { runOnFreeSpace } from './ai/spaces.js';
 import { AppError, explain } from './errors.js';
 import { preparePhoto } from './photos.js';
 import { dropUnused, erase, loadFile, newId, readAll, saveFile, write } from './store.js';
 import { FACE_FINDER } from './studio/faces.js';
+import { hairColour } from './studio/hair.js';
 import { keepRest } from './studio/keep.js';
 import { renderClip, withoutFace } from './studio/render.js';
 import { loadFinder } from './studio/vision.js';
@@ -227,11 +228,17 @@ async function work(clip, signal) {
   };
   const faceless = clip.faceless ?? [];
 
+  /** A new hairstyle keeps the old colour. One described in the person's own words may name another. */
+  const colourFor = async (hair, picture) => (findHair(hair).text
+    ? hairColour(picture).catch((error) => { console.warn('hair', error); return null; })
+    : null);
+
   if (edit) {
     const { stance, marked, ...wish } = edit;
+    const old = await loadFile(files.still);
     const result = await change(
-      await loadFile(files.still),
-      { ...wish, pose: stance ?? options.stance },
+      old,
+      { ...wish, pose: stance ?? options.stance, hairColour: await colourFor(wish.hair, old) },
       marked && await loadFile(marked),
     );
     const still = await saveFile(await hideFace(result.picture));
@@ -252,7 +259,13 @@ async function work(clip, signal) {
   if (!files.still && !files.video) {
     const pictures = await Promise.all([inputs.pose, ...inputs.products, inputs.room].filter(Boolean).map(loadFile));
     const hasRoom = Boolean(inputs.room);
-    const looks = { pose: options.stance, poseNote: options.stanceNote, hair: options.hair, hairNote: options.hairNote };
+    const looks = {
+      pose: options.stance,
+      poseNote: options.stanceNote,
+      hair: options.hair,
+      hairNote: options.hairNote,
+      hairColour: await colourFor(options.hair, pictures[0]),
+    };
     const result = await paint({
       pictures,
       prompt: dressPrompt({ products: inputs.products.length, hasRoom, part: options.part, ...looks, note: options.dressNote }),

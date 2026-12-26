@@ -25,8 +25,8 @@
 
 เปิดคลิป แล้วดูที่ **แก้คลิปนี้** ทุกปุ่มให้ดูภาพก่อนทำวิดีโอ และคลิปเดิมยังอยู่
 
-- **ลบสิ่งที่ไม่อยากได้** ใช้นิ้วระบายทับของในภาพ เลือกจากรายการ หรือพิมพ์บอก
-- **เปลี่ยนทรงผม** และ **เปลี่ยนท่าโพส** เลือกจากการ์ดหรือพิมพ์เอง
+- **ลบสิ่งที่ไม่อยากได้** ใช้นิ้วระบายทับของในภาพคร่าว ๆ เว็บเก็บขอบให้เอง หรือเลือกจากรายการ หรือพิมพ์บอก
+- **เปลี่ยนทรงผม** และ **เปลี่ยนท่าโพส** เลือกจากการ์ดหรือพิมพ์เอง สีผมคงเดิม อยากได้สีใหม่ให้พิมพ์บอก
 - **เปลี่ยนการขยับ** ใช้ภาพเดิม ขยับแบบใหม่ เลือกได้ว่านิดเดียว พอดี หรือเยอะ
 - **ใส่เพลง ปรับความยาว** ตัดใหม่ในเครื่อง ไม่ใช้โควตา
 
@@ -65,12 +65,14 @@ npm start   # http://localhost:5173
 npm test    # Node 20 or newer
 ```
 
-- `js/ai/spaces.js` lists the free Hugging Face Spaces in the order they are tried. They belong to other people and can change or vanish; replace a dead one there. Inputs are filled in by reading each Space's own description.
+- `js/ai/spaces.js` lists the free Hugging Face Spaces in the order they are tried. They belong to other people and can change or vanish; replace a dead one there. One that has just failed is tried last for half an hour. Inputs are filled in by reading each Space's own description.
 - `js/ai/account.js` signs people in to Hugging Face (OAuth with PKCE, nothing to register, no secret). Hugging Face reads who is asking from `oauth/client.json`, so **the site's address is written in that file**. After moving the site, change the address there; until then the site offers to paste a token instead.
 - `js/ai/prompts.js` holds what the AI is asked to do: kinds of product, poses, hairstyles, movements, and things to remove. The free models run in a few steps without guidance, so everything is said as what should be seen, not as what should not. `js/figures.js` draws the people on the cards; every new pose, hairstyle or movement needs a drawing there.
 - `js/jobs.js` runs a clip through its steps and keeps every finished part, so a stopped clip continues where it was.
 - `js/studio/` is the on-device editor: forward-and-back loop, still-photo movement, enlarging, music, MP4 export. Free video models make about 16 pictures a second; `flow.js` follows the movement between two of them so the clip plays at 30 without ghosts (needs WebGL 2, otherwise the original rate is kept).
 - `js/studio/faces.js` makes sure that nobody's face is seen. It measures how wide a spot of the face shows in every frame, leaves those moments out of the loop, and paints skin over an eye or mouth that peeps out next to the phone.
 - `js/studio/keep.js` takes only the change that was asked for out of an edited picture and leaves the rest of the old one alone. So the product keeps its exact colours and the room stays the same, however many changes are made.
+- `js/studio/spread.js` lets the paint of the remove button run on to the edge of the thing, because an AI keeps whatever a hasty finger leaves uncovered.
+- `js/studio/hair.js` measures the colour of the hair and names it, because an AI that is asked for a new hairstyle likes to dye the hair as well.
 
 Bundled third-party work, each with its licence next to it: [Mediabunny](https://mediabunny.dev) and its AAC encoder (MPL-2.0), [MediaPipe](https://ai.google.dev/edge/mediapipe) with its selfie segmenter and multi-class selfie segmenter (Apache-2.0), [Anuphan](https://github.com/cadsondemak/Anuphan) font (OFL-1.1).

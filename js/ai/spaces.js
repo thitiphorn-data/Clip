@@ -24,6 +24,11 @@ export const SPACES = {
 // Problems that another Space would not have.
 const TRY_NEXT = new Set(['service-down', 'service-changed', 'service', 'busy']);
 
+// Trying a broken Space costs time and some of the free minutes, so for a while the others go first.
+const REST = 30 * 60_000;
+const failures = new Map(); // id → when it failed
+const isResting = ({ id }) => Date.now() - (failures.get(id) ?? -Infinity) < REST;
+
 const FILES = /image|audio|video|file|model3d/i;
 const isPicture = (p) => /image|gallery|imageeditor|multimodal/i.test(p.component) && !/mask|sketch/i.test(p.parameter_name);
 const name = (p) => `${p.parameter_name ?? ''} ${p.label ?? ''}`.toLowerCase();
@@ -136,7 +141,9 @@ export function whoseQuota(error, token) {
  */
 export async function runOnFreeSpace(stage, { pictures, values, needsMany = false }, { token, signal, onStatus, skip = [] } = {}) {
   const kind = stage === 'move' ? 'video' : 'image';
-  const candidates = SPACES[stage].filter((s) => (!needsMany || s.many !== false) && !skip.includes(s.id));
+  const candidates = SPACES[stage]
+    .filter((s) => (!needsMany || s.many !== false) && !skip.includes(s.id))
+    .sort((a, b) => isResting(a) - isResting(b));
   let problem = null;
   // What the person can act on is worth more than a later "not there".
   const worth = (error) => ['quota', 'guest-quota', 'busy', 'service'].indexOf(error.code) + 1 || 9;
@@ -152,13 +159,16 @@ export async function runOnFreeSpace(stage, { pictures, values, needsMany = fals
       const file = findFile(result, kind);
       if (!file) throw new AppError('service-changed', { detail: `${candidate.id} returned no ${kind}` });
       onStatus?.({ stage: 'download' });
-      return { blob: await download(space, file, { signal }), space: candidate.id };
+      const blob = await download(space, file, { signal });
+      failures.delete(candidate.id);
+      return { blob, space: candidate.id };
     } catch (failure) {
       const error = whoseQuota(failure, token);
       console.warn(`${candidate.id}: ${error.message}`);
       // With some quota left, another Space may ask for less of it.
       const askLess = error.code !== 'signed-out' && error.left > 0;
       if (!TRY_NEXT.has(error.code) && !askLess) throw error;
+      if (!askLess) failures.set(candidate.id, Date.now());
       if (!problem || worth(error) < worth(problem)) problem = error;
     }
   }

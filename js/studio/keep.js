@@ -76,7 +76,10 @@ async function findPlace(old, made, { on, paint }, w, h) {
     const marked = await readPicture(paint);
     const [clean, painted] = [old, marked].map((picture) => pixels(picture, w, h).image.data);
     marked.close();
-    spots.push((i) => Math.max(...[0, 1, 2].map((c) => Math.abs(clean[i * 4 + c] - painted[i * 4 + c]))) > 24);
+    const under = Float32Array.from({ length: w * h }, (_, i) => (
+      Math.max(...[0, 1, 2].map((c) => Math.abs(clean[i * 4 + c] - painted[i * 4 + c]))) > 24 ? 1 : 0));
+    const near = blur(under, w, h, 5); // paint is laid on roughly: what is right next to it counts as well
+    spots.push((i) => near[i] > 0.02);
   }
   if (on) {
     // Seen in both pictures: long hair that is gone now, and an arm that is somewhere else.

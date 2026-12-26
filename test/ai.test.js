@@ -5,7 +5,7 @@ import { readServiceError, readWait } from '../js/ai/limits.js';
 import {
   HAIRS, MOVES, PART_CHOICES, POSES, REMOVALS, STRENGTHS, dressPrompt, editPrompt, isDecent, isWorn, motionPrompt, wantsMore,
 } from '../js/ai/prompts.js';
-import { SPACES, fillInputs, findEndpoint } from '../js/ai/spaces.js';
+import { SPACES, fillInputs, findEndpoint, runOnFreeSpace } from '../js/ai/spaces.js';
 import { DEVICE_MOVES } from '../js/studio/timeline.js';
 
 const input = (parameter_name, component, initial, extra = {}) => ({
@@ -124,6 +124,13 @@ test('a new pose or hairstyle replaces the old one and needs an AI that can do b
   assert.match(editPrompt({ kind: 'hair', hair: 'custom', note: 'สีน้ำตาลทอง' }), /สีน้ำตาลทอง/);
 });
 
+test('a new hairstyle keeps the old colour, by name when it is known', () => {
+  assert.match(editPrompt({ kind: 'hair', hair: 'bob', hairColour: 'dark brown' }), /short bob.*All of it is dark brown/s);
+  assert.match(dressPrompt({ products: 1, hasRoom: false, hair: 'bob', hairColour: 'black' }), /short bob.*All of it is black/s);
+  assert.match(editPrompt({ kind: 'hair', hair: 'bob' }), /colour stays the same/);
+  assert.doesNotMatch(editPrompt({ kind: 'hair', hair: 'custom', note: 'ย้อมบลอนด์', hairColour: 'black' }), /black/);
+});
+
 test('removing names the paint, the things, or both', () => {
   assert.match(editPrompt({ kind: 'remove', painted: true }), /pink paint in Picture 1 covers something/);
   assert.match(editPrompt({ kind: 'remove', things: ['bag'], note: 'ป้ายราคา' }), /Remove this.*the bag; ป้ายราคา/);
@@ -162,4 +169,22 @@ test('every AI service is an address the page is allowed to reach', () => {
   for (const { id, host } of Object.values(SPACES).flat()) {
     assert.equal(host, `https://${id.toLowerCase().replace(/[/.]/g, '-')}.hf.space`);
   }
+});
+
+test('a Space that has just failed is tried last', async (t) => {
+  const [first, second] = SPACES.dress;
+  const asked = [];
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const { origin } = new URL(url);
+    if (asked.at(-1) !== origin) asked.push(origin);
+    if (origin === first.host) return new Response('', { status: 503 });
+    return new Response('', { status: 401 }); // stops everything: another Space would say the same
+  });
+  const job = { pictures: [], values: {}, needsMany: true };
+  await assert.rejects(runOnFreeSpace('dress', job, { token: 'x' }), { code: 'signed-out' });
+  assert.deepEqual(asked, [first.host, second.host]);
+  asked.length = 0;
+  await assert.rejects(runOnFreeSpace('dress', job, { token: 'x' }), { code: 'signed-out' });
+  assert.deepEqual(asked, [second.host]);
 });

@@ -127,9 +127,12 @@ const poseText = (pose, note) => {
   return text ? `The model has a new pose: the model ${text}.` : '';
 };
 
-const hairText = (hair, note) => (hair === 'custom' && note
-  ? `The hair is changed like this: ${note}.`
-  : findHair(hair).text && `The hair is now ${findHair(hair).text}. Its colour stays the same as in Picture 1.`) || '';
+const hairText = (hair, note, colour) => {
+  if (hair === 'custom' && note) return `The hair is changed like this: ${note}.`;
+  const { text } = findHair(hair);
+  if (!text) return '';
+  return `The hair is now ${text}. ${colour ? `All of it is ${colour}, the same colour as in Picture 1.` : 'Its colour stays the same as in Picture 1.'}`;
+};
 
 const isNew = (list, id) => Boolean(list.find((item) => item.id === id)?.text) || id === 'custom';
 
@@ -139,14 +142,14 @@ export const wantsMore = ({ pose, hair }) => isNew(POSES, pose) || isNew(HAIRS, 
 /**
  * Pictures are sent in this order: model, products, room.
  * @param {{products: number, hasRoom: boolean, part?: string, pose?: string, poseNote?: string,
- *          hair?: string, hairNote?: string, note?: string}} job
+ *          hair?: string, hairNote?: string, hairColour?: string | null, note?: string}} job
  */
-export function dressPrompt({ products, hasRoom, part = 'auto', pose = 'keep', poseNote = '', hair = 'keep', hairNote = '', note = '' }) {
+export function dressPrompt({ products, hasRoom, part = 'auto', pose = 'keep', poseNote = '', hair = 'keep', hairNote = '', hairColour = null, note = '' }) {
   const last = products + 1;
   const from = products === 1 ? 'Picture 2' : `Pictures 2 ${products === 2 ? 'and' : 'to'} ${last}`;
   const room = `Picture ${last + 1}`;
   const newPose = poseText(pose, poseNote);
-  const newHair = hairText(hair, hairNote);
+  const newHair = hairText(hair, hairNote, hairColour);
   const same = [
     newPose ? 'Keep the same model with the same body proportions' : 'Keep the same model in exactly the same pose as in Picture 1: both arms, both hands, hips, legs and feet stay where they are. The body proportions stay the same too',
     !newHair && 'so does the hair',
@@ -171,16 +174,16 @@ export function dressPrompt({ products, hasRoom, part = 'auto', pose = 'keep', p
 /**
  * Changes one thing in a finished picture. With `painted`, Picture 1 has pink paint over the thing.
  * @param {{kind: 'remove' | 'hair' | 'pose' | 'face', things?: string[], note?: string, painted?: boolean,
- *          pose?: string, hair?: string}} edit
+ *          pose?: string, hair?: string, hairColour?: string | null}} edit
  */
-export function editPrompt({ kind, things = [], note = '', painted = false, pose = 'keep', hair = 'keep' }) {
+export function editPrompt({ kind, things = [], note = '', painted = false, pose = 'keep', hair = 'keep', hairColour = null }) {
   const listed = [...things.map((id) => REMOVALS.find((thing) => thing.id === id)?.text), note].filter(Boolean).join('; ');
   const behind = 'what is naturally behind it: the wall, the floor or the furniture of the room, and on the body the outfit the model already wears';
   const change = {
     remove: painted
-      ? `The flat bright pink paint in Picture 1 covers something that does not belong in the picture. Take away the paint together with the whole thing under it, also the parts of that thing that stick out from under the paint, and show ${behind}. Where the paint is below the hem of a dress, skirt or shorts, show natural bare legs down to the shoes. The finished picture has no pink paint.${listed ? ` This is gone as well: ${listed}.` : ''}`
+      ? `The flat bright pink paint in Picture 1 covers something that does not belong in the picture. Take away the paint together with the whole thing under it, also the parts of that thing that stick out from under the paint, and show ${behind}. Where the paint is below the hem of a dress, skirt or shorts, show natural bare legs, bare ankles and the whole shoes: nothing of the old trousers is left there, not even a hem on a shoe. The finished picture has no pink paint.${listed ? ` This is gone as well: ${listed}.` : ''}`
       : `Remove this from the picture completely: ${listed}. Show ${behind}.`,
-    hair: hairText(hair, note),
+    hair: hairText(hair, note, hairColour),
     pose: poseText(pose, note),
     face: 'Only the phone and the hand holding it move: the phone is now right in front of the middle of the face and large enough to cover it. It is the same phone in the same case, and its camera lenses still point at the mirror.',
   }[kind];

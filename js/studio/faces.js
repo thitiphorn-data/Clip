@@ -236,13 +236,17 @@ async function readParts(canvas) {
 /**
  * Marks somebody in a picture, on a grid of `w` by `h` points.
  * @param {HTMLCanvasElement} canvas
- * @returns {Promise<{person: (i: number) => boolean, head: (i: number) => boolean}>} the whole
- *          person with everything worn, and the head with all of its hair
+ * @returns {Promise<Record<'person' | 'head' | 'hair', (i: number) => boolean>>} the whole person with
+ *          everything worn, the head with all of its hair, and what is hair for certain
  */
 export async function whereIsWho(canvas, w, h) {
   const { width, height, room, hair, face } = await readParts(canvas);
   const at = (i) => Math.floor((Math.floor(i / w) + 0.5) * (height / h)) * width + Math.floor(((i % w) + 0.5) * (width / w));
-  return { person: (i) => room[at(i)] < 0.5, head: (i) => hair[at(i)] + face[at(i)] > 0.5 };
+  return {
+    person: (i) => room[at(i)] < 0.5,
+    head: (i) => hair[at(i)] + face[at(i)] > 0.5,
+    hair: (i) => hair[at(i)] > 0.9,
+  };
 }
 
 const canvasOf = (width, height) => {
